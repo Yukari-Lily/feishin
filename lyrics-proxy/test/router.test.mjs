@@ -103,6 +103,7 @@ describe('search', () => {
         assert.equal(body.results.length, 2);
         assert.deepEqual(body.results[0], {
             artist: '周杰伦',
+            duration: 270,
             id: '7976416',
             isSync: true,
             name: '晴天',

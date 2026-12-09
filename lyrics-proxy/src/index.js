@@ -24,10 +24,14 @@
  *   POST /translate { name?, artist?, lines }
  *        JSON { lines } normally, or server-sent events when the caller sends
  *        `Accept: text/event-stream`
+ *   GET /?title=&artist=&album=&duration=   (also /musiver)
+ *        raw LRC for 音流 2.x "custom API" clients, which send their own
+ *        parameter names and expect the lyrics body rather than JSON
  *
  * Source slugs: lrclib | netease | simpmusic | genius
  */
 
+import { handleMusiver, isMusiverLookup } from './musiver.js';
 import { PROVIDERS, PROVIDER_SLUGS, resolveEnabledSources } from './providers/index.js';
 import {
     readTranslationLines,
@@ -407,7 +411,14 @@ export default {
         if (path === '/search') return handleSearch({ ctx, env, request, url });
         if (path === '/get') return handleGet({ ctx, env, url });
 
+        // 音流 2.x (musiver) mounts its custom lyric API on the bare address it
+        // was given, so the mount point itself answers its lookups, and the
+        // explicit route stays available for deployments that need one.
+        if (path === '/musiver') return handleMusiver({ ctx, env, url, withCache });
+
         if (path === '/') {
+            if (isMusiverLookup(url)) return handleMusiver({ ctx, env, url, withCache });
+
             return json(
                 {
                     endpoints: {

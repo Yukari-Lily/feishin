@@ -45,9 +45,17 @@ interface SearchResultProps {
     isSelected?: boolean;
     onClick?: () => void;
 }
+/** `5:45`, so the length can be compared with the file being played. */
+const formatDuration = (seconds?: number): string => {
+    if (!seconds || !Number.isFinite(seconds)) return '';
+
+    const total = Math.round(seconds);
+    return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
+};
+
 const SearchResult = ({ data, isSelected, onClick }: SearchResultProps) => {
     const { t } = useTranslation();
-    const { artist, id, isSync, name, score, source } = data;
+    const { artist, duration, id, isSync, name, score, source } = data;
 
     const percentageScore = useMemo(() => {
         if (score == null) return 0;
@@ -83,7 +91,9 @@ const SearchResult = ({ data, isSelected, onClick }: SearchResultProps) => {
                     <Text isMuted>{artist}</Text>
                     <Group gap="sm" wrap="nowrap">
                         <Text isMuted size="sm">
-                            {[source, cleanId, syncStatus].join(' — ')}
+                            {[source, cleanId, syncStatus, formatDuration(duration)]
+                                .filter(Boolean)
+                                .join(' — ')}
                         </Text>
                     </Group>
                 </Stack>
@@ -116,9 +126,17 @@ export const LyricsSearchForm = ({ artist, name, onSearchOverride }: LyricSearch
     const [debouncedArtist] = useDebouncedValue(form.values.artist, 500);
     const [debouncedName] = useDebouncedValue(form.values.name, 500);
 
+    // The duration is what tells a cover from the original: without it the
+    // candidates cannot be ranked by "same recording", and the list falls back
+    // to preferring whichever entry carries a translation.
     const { data, isLoading } = useQuery(
         lyricsQueries.search({
-            query: { artist: debouncedArtist, name: debouncedName },
+            query: {
+                album: currentSong?.album ?? undefined,
+                artist: debouncedArtist,
+                duration: currentSong?.duration ? currentSong.duration / 1000 : undefined,
+                name: debouncedName,
+            },
         }),
     );
 

@@ -19,11 +19,11 @@ import {
     QueueSong,
     Song,
     StructuredLyric,
-    SynchronizedLyrics,
 } from '/@/shared/types/domain-types';
 import { LyricSource } from '/@/shared/types/domain-types';
 import { LyricsResponse } from '/@/shared/types/domain-types';
 import { ServerFeature } from '/@/shared/types/features-types';
+import { parseKaraokeLyrics, parseLrc } from '/@/shared/utils/lrc';
 
 // The Electron build fetches internet lyrics in the main process over IPC.
 // The web build has no main process, so it uses the browser implementation
@@ -45,42 +45,14 @@ export type LyricsQueryResult = {
     suppressRemoteAuto: boolean;
 };
 
-// Match LRC lyrics format by https://github.com/ustbhuangyi/lyric-parser
-// [mm:ss.SSS] text
-const timeExp = /\[(\d{1,}):(\d{2})(?:\.(\d{1,3}))?]([^\n]+)(\n|$)/g;
-
-// Match karaoke lyrics format returned by NetEase
-// [SSS,???] text
-const alternateTimeExp = /\[(\d*),(\d*)]([^\n]+)(\n|$)/g;
-
+// LRC parsing lives in one place (`/@/shared/utils/lrc`) because the player,
+// the quality scoring and the "is this synced" flag all read the same files.
 const formatLyrics = (lyrics: string) => {
-    const synchronizedLines = lyrics.matchAll(timeExp);
-    const formattedLyrics: SynchronizedLyrics = [];
+    const synchronized = parseLrc(lyrics);
+    if (synchronized.length > 0) return synchronized;
 
-    for (const line of synchronizedLines) {
-        const [, minute, sec, ms, text] = line;
-        const minutes = parseInt(minute, 10);
-        const seconds = parseInt(sec, 10);
-        const milis = Number((ms ?? '').padEnd(3, '0'));
-
-        const timeInMilis = (minutes * 60 + seconds) * 1000 + milis;
-
-        formattedLyrics.push({ startMs: timeInMilis, text });
-    }
-
-    if (formattedLyrics.length > 0) return formattedLyrics;
-
-    const alternateSynchronizedLines = lyrics.matchAll(alternateTimeExp);
-    for (const line of alternateSynchronizedLines) {
-        const [, timeInMilis, , text] = line;
-        const cleanText = text
-            .replaceAll(/\(\d+,\d+\)/g, '')
-            .replaceAll(/\s,/g, ',')
-            .replaceAll(/\s\./g, '.');
-        formattedLyrics.push({ startMs: Number(timeInMilis), text: cleanText });
-    }
-
-    if (formattedLyrics.length > 0) return formattedLyrics;
+    const karaoke = parseKaraokeLyrics(lyrics);
+    if (karaoke.length > 0) return karaoke;
 
     // If no synchronized lyrics were found, return the original lyrics
     return lyrics;

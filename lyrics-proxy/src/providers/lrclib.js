@@ -32,6 +32,9 @@ export async function search(params, env) {
         .filter((song) => song && song.id != null)
         .map((song) => ({
             artist: song.artistName ?? '',
+            // Kept so callers can break a tie on length; dropping it made the
+            // candidate look like a different recording of unknown duration.
+            duration: Number(song.duration) || undefined,
             id: String(song.id),
             isSync: Boolean(song.syncedLyrics),
             name: song.name ?? song.trackName ?? '',

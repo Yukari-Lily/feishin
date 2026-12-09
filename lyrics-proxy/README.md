@@ -14,13 +14,62 @@ every deployment of this repo (Vercel, EdgeOne Pages, Docker/nginx, ...).
 | `GET /api/lyrics/search?source=&name=&artist=&album=&duration=` | provider search, returns `{ results: [...] }` |
 | `GET /api/lyrics/get?source=&id=[&translate=1]` | raw LRC/plain lyrics for one result |
 | `POST /api/lyrics/translate` | optional deployment AI translation; JSON body `{ "lines": ["..."] }` |
+| `GET /api/lyrics?title=&artist=&album=&duration=` | 音流 2.x custom API (rewritten to `/api/lyrics/musiver`); lyrics body, or `404` when nothing matches |
+| `GET /api/lyrics/musiver?title=&artist=&limit=&offset=` | same handler with paging: ranked candidate list as `application/json` |
 
 Source slugs: `lrclib`, `netease`, `simpmusic`, `genius`.
 
+A catch-all segment cannot match `/api/lyrics` itself, so `vercel.json` rewrites
+that one address to `/api/lyrics/musiver` instead of shipping a second copy of
+the function.
+
+Ranking and LRC parsing are imported from the app (`src/shared/utils/lyrics-score.ts`
+and `src/shared/utils/lrc.ts`) and bundled into the entry points, so the proxy
+and the app cannot drift apart. Those two modules are the only files under
+`src/` this folder depends on; a deployment that copies `lyrics-proxy/` alone
+has to copy them too.
+
+## 音流 (Music Player) custom API
+
+音流 2.x fills one address and expects lyrics for whatever it is playing, so
+`GET /api/lyrics?title=&artist=&album=&duration=` (or `/api/lyrics/musiver`)
+runs the search, ranks the hits itself and answers with the lyrics body as
+`text/plain`; `404` means "nothing usable", which the app renders as no lyrics.
+`path`, `offset` and `limit` are accepted and ignored.
+
+Ranking is the app's own `candidateScore`: the worst of title, artist and
+version/duration decides, and a hit that scores worse than `LYRIC_MATCH_THRESHOLD`
+is dropped instead of served - otherwise the app would cache a different song
+under this title. If that leaves nothing and the client sent a `duration`, the
+lookup is widened once without it, because a different master would otherwise
+mean no lyrics at all. NetEase is searched first, so it wins an exact tie, and
+the winning candidate is reported in the `X-Lyrics-Source` response header.
+
+Two response shapes, chosen by whether the caller sent `limit`/`offset`:
+
+- without paging, one body: the best candidate's lyrics as `text/plain`
+- with paging, a list: `[{ id, title, artist, lyrics }]` as `application/json`,
+  which is what the app renders as the swipeable cards of its lyric search, so
+  a deployment can offer a choice instead of one result
+
+Lyrics are bilingual when the provider has a translation (NetEase ships
+`tlyric`): the translation repeats the timestamp on its own line, the form 音流
+documents, rather than Feishin's `_BREAK_` delimiter. Uploads that carry
+`[mm:ss:cc]` timestamps are rewritten to `[mm:ss.cc]` on the way out, because
+parsers only accept the dot form and would otherwise show the song unsynced.
+
+Every candidate body is inspected before it is offered, on the app's own
+`lyricsQuality` scale: anything with fewer than three lines is dropped, a body
+ranks above a fragment, and a body that repeats each timestamp (a translation)
+ranks first. Without that gate the highest scoring metadata hit could be two
+lines long and the app would cache it under the song's title. The lookup also
+carries a 20 second overall budget, so a slow provider cannot push the function
+past its platform timeout.
+
 ## Platform entry points
 
-Both files are **generated** by `scripts/build-lyrics-proxy.mjs` from
-`src/index.js` and committed, so neither platform needs an extra build step:
+The entry points are **generated** by `scripts/build-lyrics-proxy.mjs` and
+committed, so no platform needs an extra build step:
 
 | Platform | File | Handler |
 | --- | --- | --- |

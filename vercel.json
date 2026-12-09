@@ -6,6 +6,12 @@
       "maxDuration": 60
     }
   },
+  "rewrites": [
+    {
+      "source": "/api/lyrics",
+      "destination": "/api/lyrics/musiver"
+    }
+  ],
   "headers": [
     {
       "source": "/",

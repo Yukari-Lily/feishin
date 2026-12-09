@@ -6,6 +6,201 @@ var __export = (target, all) => {
     __defProp(target, name, { get: all[name], enumerable: true });
 };
 
+// src/shared/utils/lyrics-score.ts
+var LYRIC_MATCH_THRESHOLD = 0.55;
+var isSameRecording = (query, hit) => Boolean(query.duration && hit.duration && Math.abs(query.duration - hit.duration) <= 2);
+var UNVERIFIABLE_ARTIST_SCORE = 0.5;
+var CJK = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff66-\uff9f]/;
+var hasCjk = (value) => CJK.test(value);
+var HOMOGLYPHS = {
+  \u0391: "A",
+  \u0392: "B",
+  \u0395: "E",
+  \u0396: "Z",
+  \u0397: "H",
+  \u0399: "I",
+  \u039A: "K",
+  \u039C: "M",
+  \u039D: "N",
+  \u039F: "O",
+  \u03A1: "P",
+  \u03A4: "T",
+  \u03A5: "Y",
+  \u03A7: "X",
+  \u0410: "A",
+  \u0412: "B",
+  \u0415: "E",
+  \u0405: "S",
+  \u0406: "I",
+  \u0408: "J",
+  \u041A: "K",
+  \u041C: "M",
+  \u041D: "H",
+  \u041E: "O",
+  \u0420: "P",
+  \u0421: "C",
+  \u0422: "T",
+  \u0423: "Y",
+  \u0425: "X"
+};
+var normalizeMatchText = (value) => value.normalize("NFKC").replace(/[\u0391-\u03a9\u0400-\u04ff]/g, (char) => HOMOGLYPHS[char] ?? char).toLowerCase().replace(/[\p{P}\p{Z}\p{S}]/gu, "");
+var bigrams = (value) => {
+  const counts = /* @__PURE__ */ new Map();
+  for (let index = 0; index < value.length - 1; index += 1) {
+    const gram = value.slice(index, index + 2);
+    counts.set(gram, (counts.get(gram) ?? 0) + 1);
+  }
+  return counts;
+};
+var textDistance = (left, right) => {
+  if (!left || !right) return 1;
+  if (left === right) return 0;
+  if (left.includes(right) || right.includes(left)) return 0.1;
+  if (left.length === 1 || right.length === 1) return 1;
+  const a = bigrams(left);
+  const b = bigrams(right);
+  let shared = 0;
+  for (const [gram, count] of a) {
+    shared += Math.min(count, b.get(gram) ?? 0);
+  }
+  return 1 - 2 * shared / (left.length - 1 + right.length - 1);
+};
+var bestDistance = (query, values) => {
+  let best = 1;
+  for (const item of query) {
+    for (const value of values) {
+      const distance = textDistance(item, value);
+      if (distance === 0) return 0;
+      if (distance < best) best = distance;
+    }
+  }
+  return best;
+};
+var normalizeLyricArtist = (value) => value.normalize("NFKC").replace(/[^,;/、・·()]+\(\s*cv\s*[:.]\s*([^()]+)\)/gi, "$1").replace(
+  /([^()]+)\(([^()]+)\)/g,
+  (_match, group, members) => /[,;/、・·]/.test(members) ? members : `${group}, ${members}`
+).replace(/\s*(?:[,&;/、・·]|\bfeat\.?|\bft\.?)\s*/gi, ", ").trim();
+var artistAliases = (value) => {
+  const clean = normalizeLyricArtist(value);
+  const members = clean.split(",").map(normalizeMatchText).filter(Boolean).sort();
+  const group = value.normalize("NFKC").match(/^([^()]+)\(/)?.[1];
+  return [.../* @__PURE__ */ new Set([members.join(""), ...group ? [normalizeMatchText(group)] : []])];
+};
+var lyricVersion = (name) => name.normalize("NFKC").toLowerCase().match(
+  /\b(?:inst(?:rumental)?|off\s*vocal|karaoke|live|remix|cover|acoustic|tv\s*size)\b|伴奏|纯音乐/
+)?.[0] ?? "";
+var titleVariants = (name) => {
+  const clean = name.normalize("NFKC");
+  const candidates = [
+    name,
+    clean.replace(/\s*(?:\/|／)\s*(?:with|feat\.?|ft\.?)\s+.*$/i, ""),
+    clean.replace(/\s+[-–—]\s+.*$/, ""),
+    clean.replace(/\s*[(（][^()（）]*[)）]\s*$/, "")
+  ];
+  const seen = /* @__PURE__ */ new Set();
+  const variants = [];
+  for (const candidate of candidates) {
+    const key = normalizeMatchText(candidate);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    variants.push(candidate.trim());
+  }
+  return variants;
+};
+var coreTitle = (name) => {
+  const [full, ...rest] = titleVariants(name);
+  return rest.find((variant) => variant.length < full.length) ?? full;
+};
+var COLLABORATOR = /\s*(?:\/|／)\s*(?:with|feat\.?|ft\.?)\s+([^/／]+)$/gi;
+var collaboratorNames = (name) => [...name.normalize("NFKC").matchAll(COLLABORATOR)].flatMap((match) => match[1].split(/\s*(?:,|&|、|・|\band\b)\s*/i)).map(normalizeMatchText).filter(Boolean);
+var CORROBORATED_DISTANCE = 0.3;
+var SOURCE_PRIORITY = {
+  Genius: 3,
+  "lrclib.net": 1,
+  NetEase: 0,
+  SimpMusic: 2
+};
+var compareCandidates = (a, b) => {
+  const eligible = (item) => (item.score ?? 1) <= LYRIC_MATCH_THRESHOLD ? 1 : 0;
+  return eligible(b) - eligible(a) || // A translation is worth less than the right recording: timestamps taken
+  // from a different edit can never line up with the file being played.
+  Number(b.recordingMatch === true) - Number(a.recordingMatch === true) || (b.lyricsQuality ?? -1) - (a.lyricsQuality ?? -1) || (a.score ?? 1) - (b.score ?? 1) || (SOURCE_PRIORITY[a.source] ?? Number.MAX_SAFE_INTEGER) - (SOURCE_PRIORITY[b.source] ?? Number.MAX_SAFE_INTEGER) || Number(b.isSync === true) - Number(a.isSync === true);
+};
+var candidateScore = (query, hit) => {
+  const titleVariantsQuery = query.name ? titleVariants(query.name).map(normalizeMatchText) : [];
+  const titleVariantsHit = titleVariants(hit.name).map(normalizeMatchText);
+  const titleDistance = titleVariantsQuery.length ? bestDistance(titleVariantsQuery, titleVariantsHit) : 0;
+  const artistDistance = query.artist ? bestDistance(artistAliases(query.artist), artistAliases(hit.artist)) : 0;
+  const unverifiableArtist = titleDistance === 0 && Boolean(query.artist) && hasCjk(query.artist ?? "") !== hasCjk(hit.artist);
+  const collaborator = collaboratorNames(query.name ?? "");
+  const corroborated = unverifiableArtist && (isSameRecording(query, hit) || collaborator.length > 0 && collaborator.every(
+    (name) => normalizeMatchText(`${hit.artist} ${hit.name}`).includes(name)
+  ));
+  const effectiveArtistDistance = corroborated ? CORROBORATED_DISTANCE : unverifiableArtist ? Math.min(artistDistance, UNVERIFIABLE_ARTIST_SCORE) : artistDistance;
+  const wrongVersion = Boolean(query.name && lyricVersion(query.name) !== lyricVersion(hit.name));
+  const wrongDuration = Boolean(
+    query.duration && hit.duration && Math.abs(query.duration - hit.duration) > Math.max(12, query.duration * 0.1)
+  );
+  return Math.max(titleDistance, effectiveArtistDistance, wrongVersion || wrongDuration ? 1 : 0);
+};
+
+// src/shared/utils/lrc.ts
+var TIMESTAMP = /^(\d{1,3}):(\d{1,2})(?:([.:])(\d{1,3}))?$/;
+var LEADING_BRACKETS = /^(?:\[[^\]]*\])+/;
+var INLINE_KARAOKE_CUE = /\(\d+,\d+\)/g;
+var CREDIT_LINE = /^(?:(?:作词|作曲|编曲|編曲|作詞|词|曲|詞|翻译|翻譯|制作|製作|演唱|歌手|监制|混音|录音|母带|出品|发行|版权|lyrics?|composer|arranger|producer|vocal|written\s+by)\s*[:：]|纯音乐|純音樂|此歌曲为没有填词的纯音乐|暂无歌词|暫無歌詞|no lyrics|instrumental\s*$)/i;
+var timestampMs = (token) => {
+  const match = TIMESTAMP.exec(token);
+  if (!match) return null;
+  const [, minute, second, separator, fraction] = match;
+  const fractionMs = fraction ? separator === ":" ? Number(fraction.slice(0, 2).padEnd(2, "0")) * 10 : Number(fraction.padEnd(3, "0")) : 0;
+  return (Number(minute) * 60 + Number(second)) * 1e3 + fractionMs;
+};
+var splitTimestamps = (line) => {
+  const timestamps = [];
+  let cursor = 0;
+  while (line[cursor] === "[") {
+    const close = line.indexOf("]", cursor);
+    if (close === -1) break;
+    const token = line.slice(cursor + 1, close);
+    const startMs = timestampMs(token);
+    if (startMs === null) break;
+    timestamps.push({ startMs, token });
+    cursor = close + 1;
+  }
+  return { rest: line.slice(cursor), timestamps };
+};
+var stripBrackets = (line) => line.replace(LEADING_BRACKETS, "").replace(INLINE_KARAOKE_CUE, "").trim();
+var parseLrc = (lyrics) => {
+  const parsed = [];
+  for (const raw of lyrics.split("\n")) {
+    const { rest, timestamps } = splitTimestamps(raw.replace(/\r$/, ""));
+    if (timestamps.length === 0) continue;
+    const body = stripBrackets(rest);
+    if (!body) continue;
+    for (const timestamp of timestamps) {
+      parsed.push({ startMs: timestamp.startMs, text: body });
+    }
+  }
+  return parsed;
+};
+var lrcContentLines = (lyrics) => lyrics.split("\n").map((line) => stripBrackets(line.replace(/\r$/, ""))).filter((line) => line && !CREDIT_LINE.test(line));
+var hasTranslation = (lyrics) => {
+  if (lyrics.includes("_BREAK_")) return true;
+  const timed = parseLrc(lyrics);
+  return new Set(timed.map((line) => line.startMs)).size < timed.length;
+};
+var lyricsQuality = (lyrics) => lrcContentLines(lyrics).length < 3 ? 0 : hasTranslation(lyrics) ? 2 : 1;
+var isSyncedLyrics = (lyrics) => parseLrc(lyrics).length > 0;
+var normalizeLrcTimestamps = (lyrics) => lyrics.split("\n").map(
+  (line) => line.replace(/\[([^\]]*)\]/g, (whole, token) => {
+    const match = TIMESTAMP.exec(token);
+    if (!match || match[3] !== ":") return whole;
+    const fraction = (match[4] ?? "").padStart(2, "0");
+    return `[${match[1].padStart(2, "0")}:${match[2].padStart(2, "0")}.${fraction}]`;
+  })
+).join("\n");
+
 // lyrics-proxy/src/providers/genius.js
 var genius_exports = {};
 __export(genius_exports, {
@@ -94,9 +289,9 @@ function stripTags(fragment) {
     fragment.replace(/<script[\s\S]*?<\/script>/gi, "").replace(/<style[\s\S]*?<\/style>/gi, "").replace(/<!--[\s\S]*?-->/g, "").replace(VOID_BREAKS, "\n").replace(/<[^>]*>/g, "")
   );
 }
-function cleanLyrics(text) {
-  if (!text) return null;
-  const cleaned = text.replace(/\r\n?/g, "\n").split("\n").map((line) => line.replace(/[ \t]+$/g, "")).join("\n").replace(/\n{3,}/g, "\n\n").trim();
+function cleanLyrics(text2) {
+  if (!text2) return null;
+  const cleaned = text2.replace(/\r\n?/g, "\n").split("\n").map((line) => line.replace(/[ \t]+$/g, "")).join("\n").replace(/\n{3,}/g, "\n\n").trim();
   return cleaned.length > 0 ? cleaned : null;
 }
 function sliceElement(html, openTagRegex, tagName = "div", fromIndex = 0) {
@@ -148,8 +343,8 @@ function extractGeniusLyrics(html) {
   if (typeof html !== "string" || html.length === 0) return null;
   const legacy = sliceElement(html, /<div[^>]*class="[^"]*\blyrics\b[^"]*"[^>]*>/i);
   if (legacy) {
-    const text = cleanLyrics(stripTags(legacy));
-    if (text) return text;
+    const text2 = cleanLyrics(stripTags(legacy));
+    if (text2) return text2;
   }
   const containerRe = /<div[^>]*data-lyrics-container="true"[^>]*>/gi;
   const sections = [];
@@ -228,6 +423,9 @@ async function search2(params, env2) {
   if (!Array.isArray(data)) return [];
   return data.filter((song) => song && song.id != null).map((song) => ({
     artist: song.artistName ?? "",
+    // Kept so callers can break a tie on length; dropping it made the
+    // candidate look like a different recording of unknown duration.
+    duration: Number(song.duration) || void 0,
     id: String(song.id),
     isSync: Boolean(song.syncedLyrics),
     name: song.name ?? song.trackName ?? ""
@@ -334,31 +532,33 @@ async function get3(id, env2, options = {}) {
     throw new UpstreamError(`upstream responded ${res.status} for song/lyric`, res.status);
   }
   const data = await res.json();
-  const original = data?.lrc?.lyric || null;
+  const original = normalizeLrcTimestamps(data?.lrc?.lyric || "");
   if (!original) return null;
   if (!options.translate) return original;
-  return mergeLyrics(original, data?.tlyric?.lyric);
+  return mergeLyrics(original, normalizeLrcTimestamps(data?.tlyric?.lyric ?? ""), options.translateFormat);
 }
-function mergeLyrics(original, translated) {
+function mergeLyrics(original, translated, format = "feishin") {
   if (!original) return null;
   if (!translated) return original;
-  const lrcLineRegex = /\[(\d{1,}:\d{2}(?:\.\d{1,3})?)\](.*)/;
-  const timestampMs = (timestamp) => {
-    const [minutes, seconds] = timestamp.split(":");
-    return Math.round((Number(minutes) * 60 + Number(seconds)) * 1e3);
-  };
+  const lrcLineRegex = /^\[([^\]]+)\](.*)$/;
+  const isTimestamp = (token) => /^\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?$/.test(token);
   const translatedMap = /* @__PURE__ */ new Map();
   for (const line of translated.split("\n")) {
     const match = line.match(lrcLineRegex);
-    if (match?.[2].trim()) translatedMap.set(timestampMs(match[1]), match[2].trim());
+    if (!match || !isTimestamp(match[1])) continue;
+    const text2 = match[2].trim();
+    if (text2) translatedMap.set(match[1], text2);
   }
-  return original.split("\n").map((line) => {
+  return original.split("\n").flatMap((line) => {
     const match = line.match(lrcLineRegex);
-    if (!match) return line;
-    const translatedText = translatedMap.get(timestampMs(match[1]));
+    if (!match || !isTimestamp(match[1])) return [line];
+    const translatedText = translatedMap.get(match[1]);
     const originalText = match[2].trim();
-    if (!translatedText || !originalText || translatedText === originalText) return line;
-    return `[${match[1]}]${originalText}_BREAK_${translatedText}`;
+    if (!translatedText || !originalText || translatedText === originalText) return [line];
+    if (format === "lines") {
+      return [`[${match[1]}]${originalText}`, `[${match[1]}]${translatedText}`];
+    }
+    return [`[${match[1]}]${originalText}_BREAK_${translatedText}`];
   }).join("\n");
 }
 
@@ -408,6 +608,158 @@ function resolveEnabledSources(env2) {
   const requested = raw.split(",").map((slug) => slug.trim().toLowerCase()).filter(Boolean);
   const enabled = PROVIDER_SLUGS.filter((slug) => requested.includes(slug));
   return enabled.length > 0 ? enabled : DEFAULT_ENABLED_SOURCES;
+}
+
+// lyrics-proxy/src/musiver.js
+var SOURCE_ORDER = ["netease", "lrclib"];
+var DEFAULT_LIMIT = 10;
+var MAX_LIMIT = 12;
+var MAX_ATTEMPTS = 16;
+var BUDGET_MS = 2e4;
+var CONFIDENT_SCORE = 0.25;
+function readParams(url) {
+  const sp = url.searchParams;
+  const duration = Number(sp.get("duration"));
+  const limit = Number(sp.get("limit"));
+  const offset = Number(sp.get("offset"));
+  return {
+    album: (sp.get("album") || "").trim() || void 0,
+    artist: (sp.get("artist") || "").trim(),
+    duration: Number.isFinite(duration) && duration > 0 ? duration : void 0,
+    limit: Number.isFinite(limit) && limit > 0 ? Math.min(Math.floor(limit), MAX_LIMIT) : DEFAULT_LIMIT,
+    offset: Number.isFinite(offset) && offset > 0 ? Math.floor(offset) : 0,
+    // Paging is what the candidate-list shape exists for; a client that
+    // asks without it is asking for one song.
+    paged: sp.has("limit") || sp.has("offset"),
+    title: (sp.get("title") || sp.get("name") || "").trim()
+  };
+}
+function isMusiverLookup(url) {
+  const sp = url.searchParams;
+  return Boolean(sp.get("title") || sp.get("name") || sp.get("artist"));
+}
+function rank(candidates, params) {
+  const query = { artist: params.artist, duration: params.duration, name: params.title };
+  return candidates.map((candidate) => ({
+    ...candidate,
+    recordingMatch: isSameRecording(query, candidate),
+    score: candidateScore(query, candidate)
+  })).filter((candidate) => candidate.score <= LYRIC_MATCH_THRESHOLD).sort((a, b) => a.score - b.score);
+}
+function fragmentCeiling(entries) {
+  return Math.max(0, ...entries.map((entry) => lrcContentLines(entry.lyrics).length)) / 2;
+}
+async function lookup({ candidates, deadline, env: env2, wanted }) {
+  const entries = [];
+  const seen = /* @__PURE__ */ new Set();
+  const attempts = Math.min(wanted + 2, MAX_ATTEMPTS);
+  let tried = 0;
+  for (const candidate of candidates) {
+    if (entries.length >= wanted || tried >= attempts) break;
+    if (Date.now() > deadline) break;
+    const key = `${candidate.slug}|${candidate.name}|${candidate.artist}`.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    tried += 1;
+    try {
+      const lyrics = await candidate.provider.get(candidate.id, env2, {
+        translate: true,
+        translateFormat: "lines"
+      });
+      if (!lyrics) continue;
+      const quality = lyricsQuality(lyrics);
+      if (quality === 0) continue;
+      entries.push({
+        artist: candidate.artist,
+        id: `${candidate.slug}/${candidate.id}`,
+        isSync: isSyncedLyrics(lyrics),
+        lyrics,
+        lyricsQuality: quality,
+        recordingMatch: candidate.recordingMatch,
+        score: candidate.score,
+        source: candidate.provider.feishinSource,
+        title: candidate.name
+      });
+    } catch {
+    }
+  }
+  const ceiling = fragmentCeiling(entries);
+  const ranked = entries.map(
+    (entry) => lrcContentLines(entry.lyrics).length < ceiling ? { ...entry, lyricsQuality: 0 } : entry
+  ).sort(compareCandidates);
+  return ranked.map(
+    ({ isSync, lyricsQuality: _quality, recordingMatch: _match, score, source, ...entry }) => entry
+  );
+}
+function text(body, status) {
+  return new Response(body, {
+    headers: { "Content-Type": "text/plain; charset=utf-8" },
+    status
+  });
+}
+function list(entries) {
+  return new Response(JSON.stringify(entries), {
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "X-Lyrics-Count": String(entries.length),
+      "X-Lyrics-Mode": "list"
+    },
+    status: 200
+  });
+}
+async function handleMusiver({ ctx, env: env2, url, withCache: withCache2 }) {
+  const params = readParams(url);
+  if (!params.title && !params.artist) {
+    return text('missing "title" or "artist" parameter', 400);
+  }
+  const enabled = resolveEnabledSources(env2);
+  const sources = SOURCE_ORDER.filter((slug) => enabled.includes(slug));
+  if (sources.length === 0) {
+    return text("no lyric source enabled", 404);
+  }
+  const deadline = Date.now() + BUDGET_MS;
+  return withCache2({ ctx, env: env2, key: url.toString() }, async () => {
+    const candidates = [];
+    const collect = async (query) => {
+      for (const slug of sources) {
+        if (Date.now() > deadline) break;
+        const provider = PROVIDERS[slug];
+        try {
+          const results = await provider.search(query, env2);
+          for (const result of results) {
+            candidates.push({ ...result, provider, slug });
+          }
+        } catch {
+        }
+      }
+    };
+    const search5 = { album: params.album, artist: params.artist, duration: params.duration, name: params.title };
+    await collect(search5);
+    let ranked = rank(candidates, params);
+    if (ranked.length === 0 && params.duration) {
+      ranked = rank(candidates, { ...params, duration: void 0 });
+    }
+    const confident = (ranked[0]?.score ?? 1) <= CONFIDENT_SCORE;
+    if (!confident && Date.now() < deadline) {
+      await collect({ artist: "", name: params.title });
+      const bare = coreTitle(params.title);
+      if (bare !== params.title && Date.now() < deadline) {
+        await collect({ artist: "", name: bare });
+      }
+      ranked = rank(candidates, params);
+    }
+    const wanted = params.paged ? params.offset + params.limit : 1;
+    const entries = await lookup({ candidates: ranked, deadline, env: env2, wanted });
+    if (params.paged) {
+      const page = entries.slice(params.offset, params.offset + params.limit);
+      return list(page);
+    }
+    if (entries.length === 0) return text("", 404);
+    const response = text(entries[0].lyrics, 200);
+    response.headers.set("X-Lyrics-Mode", "single");
+    response.headers.set("X-Lyrics-Source", entries[0].id);
+    return response;
+  });
 }
 
 // lyrics-proxy/src/translation.js
@@ -517,12 +869,12 @@ async function* runTranslation(lines, env2, context = {}, options = {}) {
   };
   const queue = [];
   const collected = new Array(lines.length).fill(null);
-  const scanner = createLineScanner((index, text) => queue.push([index, text]));
+  const scanner = createLineScanner((index, text2) => queue.push([index, text2]));
   function* drain() {
     while (queue.length > 0) {
-      const [index, text] = queue.shift();
-      if (collected[index] == null) collected[index] = text;
-      yield { index, text, type: "line" };
+      const [index, text2] = queue.shift();
+      if (collected[index] == null) collected[index] = text2;
+      yield { index, text: text2, type: "line" };
     }
   }
   try {
@@ -714,10 +1066,10 @@ function createLineScanner(emit) {
           state = "escape";
           cursor += 1;
         } else if (char === '"') {
-          const text = decodeString(buffer.slice(start, cursor + 1));
+          const text2 = decodeString(buffer.slice(start, cursor + 1));
           cursor += 1;
           state = "array";
-          if (text !== null) emit(index, text);
+          if (text2 !== null) emit(index, text2);
           index += 1;
         } else {
           cursor += 1;
@@ -743,9 +1095,9 @@ function createLineScanner(emit) {
     },
     /** The authoritative array, or null when the model did not produce one. */
     result() {
-      const text = buffer.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+      const text2 = buffer.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
       try {
-        const translations = JSON.parse(text)?.translations;
+        const translations = JSON.parse(text2)?.translations;
         return Array.isArray(translations) ? translations : null;
       } catch {
         return null;
@@ -1050,7 +1402,9 @@ var src_default = {
     }
     if (path === "/search") return handleSearch({ ctx, env: env2, request, url });
     if (path === "/get") return handleGet({ ctx, env: env2, url });
+    if (path === "/musiver") return handleMusiver({ ctx, env: env2, url, withCache });
     if (path === "/") {
+      if (isMusiverLookup(url)) return handleMusiver({ ctx, env: env2, url, withCache });
       return json(
         {
           endpoints: {

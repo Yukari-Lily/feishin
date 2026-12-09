@@ -16,7 +16,15 @@
  * exactly why a browser cannot call them directly and a proxy is needed.
  */
 
-import { BROWSER_USER_AGENT, baseUrl, fetchJson, fetchWithTimeout, timeoutMs, UpstreamError } from '../lib/http.js';
+import { normalizeLrcTimestamps } from '../../../src/shared/utils/lrc.ts';
+import {
+    BROWSER_USER_AGENT,
+    baseUrl,
+    fetchJson,
+    fetchWithTimeout,
+    timeoutMs,
+    UpstreamError,
+} from '../lib/http.js';
 
 const DEFAULT_BASE = 'https://music.163.com';
 const SEARCH_LIMIT = 5;
@@ -130,39 +138,58 @@ export async function get(id, env, options = {}) {
     }
 
     const data = await res.json();
-    const original = data?.lrc?.lyric || null;
+    // NetEase ships `[mm:ss:cc]` for much of its catalogue; every consumer
+    // (the app, 音流, an exported .lrc) expects the dot form, so convert once
+    // here instead of in each caller.
+    const original = normalizeLrcTimestamps(data?.lrc?.lyric || '');
     if (!original) return null;
 
     if (!options.translate) return original;
 
-    return mergeLyrics(original, data?.tlyric?.lyric);
+    return mergeLyrics(original, normalizeLrcTimestamps(data?.tlyric?.lyric ?? ''), options.translateFormat);
 }
 
 /**
  * Port of mergeLyrics() from Feishin's Electron provider. Translations are
  * appended to the matching timestamp and joined with the `_BREAK_` delimiter
  * the renderer expects.
+ *
+ * `format` selects the bilingual convention:
+ *   feishin (default)  [00:01.00]歌词_BREAK_翻译
+ *   lines              [00:01.00]歌词\n[00:01.00]翻译
+ * Feishin wants the delimiter; 音流 documents the two-line form (and its own
+ * `歌词「翻译」` form) and has no idea what `_BREAK_` means.
  */
-export function mergeLyrics(original, translated) {
+export function mergeLyrics(original, translated, format = 'feishin') {
     if (!original) return null;
     if (!translated) return original;
 
-    const lrcLineRegex = /\[(\d{1,}:\d{2}(?:\.\d{1,3})?)\](.*)/;
-    const timestampMs = (timestamp) => {
-        const [minutes, seconds] = timestamp.split(':');
-        return Math.round((Number(minutes) * 60 + Number(seconds)) * 1000);
-    };
+    const lrcLineRegex = /^\[([^\]]+)\](.*)$/;
+    // `[mm:ss.xx]` is the norm, but uploads also ship `[mm:ss:cc]`, which a
+    // strict minute:second pattern silently skipped - dropping every
+    // translation of that song.
+    const isTimestamp = (token) => /^\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?$/.test(token);
+
     const translatedMap = new Map();
     for (const line of translated.split('\n')) {
         const match = line.match(lrcLineRegex);
-        if (match?.[2].trim()) translatedMap.set(timestampMs(match[1]), match[2].trim());
+        if (!match || !isTimestamp(match[1])) continue;
+        const text = match[2].trim();
+        if (text) translatedMap.set(match[1], text);
     }
-    return original.split('\n').map((line) => {
-        const match = line.match(lrcLineRegex);
-        if (!match) return line;
-        const translatedText = translatedMap.get(timestampMs(match[1]));
-        const originalText = match[2].trim();
-        if (!translatedText || !originalText || translatedText === originalText) return line;
-        return `[${match[1]}]${originalText}_BREAK_${translatedText}`;
-    }).join('\n');
+
+    return original
+        .split('\n')
+        .flatMap((line) => {
+            const match = line.match(lrcLineRegex);
+            if (!match || !isTimestamp(match[1])) return [line];
+            const translatedText = translatedMap.get(match[1]);
+            const originalText = match[2].trim();
+            if (!translatedText || !originalText || translatedText === originalText) return [line];
+            if (format === 'lines') {
+                return [`[${match[1]}]${originalText}`, `[${match[1]}]${translatedText}`];
+            }
+            return [`[${match[1]}]${originalText}_BREAK_${translatedText}`];
+        })
+        .join('\n');
 }

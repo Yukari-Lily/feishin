@@ -84,14 +84,16 @@ app a proxy on its **own origin** at `/api/lyrics`:
 
 | Platform | Generated file | Detected automatically |
 | --- | --- | --- |
-| Vercel | `api/lyrics/[...path].mjs` (`export function GET(request)`) | yes |
+| Vercel | `api/lyrics/[...path].mjs` (`export function GET(request)`), with `/api/lyrics` rewritten to `/api/lyrics/musiver` | yes |
 | EdgeOne Pages | `functions/api/lyrics/[[default]].js` (`export function onRequest(context)`) | yes |
 | Docker / nginx (or anything else) | run `lyrics-proxy/` next to the app and reverse proxy `/api/lyrics` to it | yes |
 | Cloudflare Workers | `feishin-lyrics-worker` project (separate deployment) | no, set its URL |
 
 Because the proxy lives on the same origin, there is no CORS, no mixed content
 and no URL to configure: on startup the web build probes `/api/lyrics/health`
-once and uses it when it answers with the expected service payload. A same
+once and uses it when it answers with the expected service payload. The same
+mount point also answers 音流 2.x "custom API" lookups (`?title=&artist=...`
+returning a bare LRC body), so one deployment serves both clients. A same
 origin deployment is therefore the recommended setup, and the "Lyrics provider
 URL" setting only exists for a proxy hosted elsewhere (an absolute URL, or a
 relative path such as `/api/lyrics` to skip the probe).
@@ -101,7 +103,7 @@ and commit them (neither platform runs the generator itself):
 
 ```bash
 node scripts/build-lyrics-proxy.mjs                 # regenerate the two entry points
-node --test lyrics-proxy/test/*.test.mjs            # 75 offline tests for the vendored source
+node --test lyrics-proxy/test/*.test.mjs            # 99 offline tests for the vendored source
 ```
 
 Neither `package.json` nor `pnpm-lock.yaml` is touched by this fork, which keeps
